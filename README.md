@@ -158,3 +158,7 @@ python .\liuyao.py
 搜索主页暗号 `888` 进入策略库，支持策略名称、详细内容及三个月、六个月、一年、三年回测截图（至少一个周期，每周期一张）。策略与截图使用同一个 Worker 的 D1 `DB` 绑定存储；所有访问者读取同一份云端数据。暗号仅是隐藏导航入口，不是访问密码，当前没有账号权限或私有策略设置。
 
 Cloudflare Pages 前端与 `api.shxgjqaq.com` 对应的 `suanming-api` Worker 后端均连接 GitHub 仓库的 `main` 生产分支，提交至主分支会触发自动部署。Worker 使用 `npx wrangler deploy`，无需额外构建命令。`wrangler.toml` 保留原有 API 自定义域名、workers.dev 地址、D1 `DB` 绑定（`suanming_db`）和后台变量；密钥继续保存在 Cloudflare Secrets，不应提交到仓库。首次调用 `/stock-strategies` 会自动创建所需的 D1 表，无需另建数据库。每张截图最大 750 KiB，前端会尽量保留原图或压缩为浏览器支持的图片格式。
+
+策略卡片支持点击进入详情页，完整阅读原策略正文和回测图，并使用独立的日志时间线记录「策略优化」或「普通笔记」。日志实时提交至 D1，页面打开时每 30 秒同步其他访问者的新记录，可分页加载早期记录。首次访问策略接口时自动创建日志表，不改写原有策略或截图。当前日志为公共共享追加记录，不提供匿名编辑或删除入口。
+
+策略库测试（Node.js 22.13+）：`node --test tests/stock-strategies.test.mjs`。

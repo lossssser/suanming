@@ -92,3 +92,98 @@ test("all four periods, pagination, and invalid cursor", async () => {
     assert.equal((await get(db, "?before=-1")).status, 400);
   } finally { db.sqlite.close(); }
 });
+
+const postLog = (db, id, body) => worker.fetch(new Request(endpoint + "/" + id + "/logs", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+}), { DB: db });
+
+test("existing strategy data survives lazy migration; details and append-only logs are scoped by strategy", async () => {
+  const db = createDb();
+  try {
+    // Reproduce the old production schema before the new lazy migration runs.
+    db.sqlite.exec(`CREATE TABLE stock_strategies (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL
+    ); CREATE TABLE stock_strategy_images (
+      strategy_id TEXT NOT NULL REFERENCES stock_strategies(id) ON DELETE CASCADE,
+      period TEXT NOT NULL, mime_type TEXT NOT NULL, image_base64 TEXT NOT NULL,
+      PRIMARY KEY (strategy_id, period)
+    );`);
+    const id = crypto.randomUUID();
+    db.sqlite.prepare("INSERT INTO stock_strategies VALUES (?, ?, ?, ?)").run(id, "已有策略", "原有完整规则\n第二行", "2026-12-31T00:00:00Z");
+    db.sqlite.prepare("INSERT INTO stock_strategy_images VALUES (?, ?, ?, ?)").run(id, "3m", "image/png", png);
+
+    const detailResponse = await get(db, "/" + id);
+    assert.equal(detailResponse.status, 200);
+    const { strategy } = await detailResponse.json();
+    assert.equal(strategy.name, "已有策略");
+    assert.equal(strategy.content, "原有完整规则\n第二行");
+    assert.deepEqual(strategy.periods, ["3m"]);
+    assert.equal(strategy.log_count, 0);
+    const picture = await get(db, "/" + id + "/images/3m");
+    assert.equal(Buffer.from(await picture.arrayBuffer()).toString("base64"), png);
+    assert.deepEqual(await (await get(db, "/" + id + "/logs")).json(), {
+      logs: [], nextCursor: null, nextAfter: null,
+    });
+
+    const other = (await (await post(db, valid)).json()).strategy.id;
+    const missing = crypto.randomUUID();
+    assert.equal((await get(db, "/" + missing)).status, 404);
+    assert.equal((await get(db, "/" + missing + "/logs")).status, 404);
+    assert.equal((await postLog(db, missing, { kind: "note", content: "测试" })).status, 404);
+    for (const value of [
+      { kind: "wrong", content: "测试" },
+      { kind: "note", content: " " },
+      { kind: "note", content: "字".repeat(10001) },
+      null,
+    ]) assert.equal((await postLog(db, id, value)).status, 400);
+    assert.equal((await worker.fetch(new Request(endpoint + "/" + id, { method: "POST" }), { DB: db })).status, 405);
+
+    const optimization = await postLog(db, id, { kind: "optimization", content: "调整买入条件\n增加确认" });
+    assert.equal(optimization.status, 201);
+    const { log: a } = await optimization.json();
+    assert.equal(a.kind, "optimization");
+    assert.ok(a.created_at);
+    const { log: b } = await (await postLog(db, id, { kind: "note", content: "<script>按原文记录</script>" })).json();
+    const otherLog = await postLog(db, other, { kind: "note", content: "另一张策略卡片" });
+    assert.equal(otherLog.status, 201);
+    assert.deepEqual((await (await get(db, "/" + id + "/logs")).json()).logs, [b, a]);
+    assert.equal((await (await get(db, "/" + other + "/logs")).json()).logs.length, 1);
+    const refreshed = (await (await get(db, "/" + id)).json()).strategy;
+    assert.equal(refreshed.log_count, 2);
+    assert.deepEqual(refreshed.periods, strategy.periods);
+    assert.equal(refreshed.content, strategy.content);
+    const listed = (await (await get(db)).json()).strategies.find((item) => item.id === id);
+    assert.equal(listed.log_count, 2);
+  } finally { db.sqlite.close(); }
+});
+
+test("logs page newest first and forward sync does not miss older unseen entries", async () => {
+  const db = createDb();
+  try {
+    const id = (await (await post(db, valid)).json()).strategy.id;
+    const saved = [];
+    for (let i = 0; i < 43; i++) {
+      const response = await postLog(db, id, { kind: "note", content: String(i) });
+      assert.equal(response.status, 201);
+      saved.push((await response.json()).log);
+    }
+    const newest = await (await get(db, "/" + id + "/logs")).json();
+    assert.deepEqual(newest.logs, [...saved].reverse().slice(0, 20));
+    const older = await (await get(db, "/" + id + "/logs?before=" + newest.nextCursor)).json();
+    assert.deepEqual(older.logs, [...saved].reverse().slice(20, 40));
+    const oldest = await (await get(db, "/" + id + "/logs?before=" + older.nextCursor)).json();
+    assert.deepEqual(oldest.logs, [...saved].reverse().slice(40));
+    assert.equal(oldest.nextCursor, null);
+
+    const forward = await (await get(db, "/" + id + "/logs?after=" + saved[0].id)).json();
+    assert.deepEqual(forward.logs, saved.slice(1, 21));
+    const forward2 = await (await get(db, "/" + id + "/logs?after=" + forward.nextAfter)).json();
+    assert.deepEqual(forward2.logs, saved.slice(21, 41));
+    const forward3 = await (await get(db, "/" + id + "/logs?after=" + forward2.nextAfter)).json();
+    assert.deepEqual(forward3.logs, saved.slice(41));
+    assert.equal(forward3.nextAfter, null);
+    assert.equal((await get(db, "/" + id + "/logs?before=2&after=1")).status, 400);
+  } finally { db.sqlite.close(); }
+});

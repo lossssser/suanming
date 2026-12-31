@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>策略详情 · A股策略库</title>
+  <link rel="stylesheet" href="stock-strategies.css?v=20261231-logs">
+  <script src="stock-strategy-detail.js?v=20261231-logs" defer></script>
+</head>
+<body>
+  <main class="strategy-shell detail-shell">
+    <a class="back-link" href="stock-strategies.html">← 返回策略库</a>
+    <div id="detailStatus" class="panel detail-status" role="status" aria-live="polite">正在读取策略详情…</div>
+    <button class="secondary" type="button" id="retryDetail" hidden>重新加载</button>
+    <div id="detailWorkspace" hidden>
+      <header class="hero detail-hero">
+        <div>
+          <h1 id="detailName"></h1>
+          <p id="detailMeta"></p>
+        </div>
+        <a href="#logComposer" class="hero-button detail-action">＋ 记录日志</a>
+      </header>
+      <section class="panel detail-panel" aria-labelledby="strategyTitle">
+        <h2 id="strategyTitle">策略内容</h2>
+        <div id="detailContent" class="detail-content"></div>
+      </section>
+      <section class="panel detail-panel" aria-labelledby="backtestTitle">
+        <h2 id="backtestTitle">回测截图</h2>
+        <div id="detailScreenshots" class="detail-screenshots"></div>
+      </section>
+      <section class="detail-logs" aria-labelledby="logsTitle">
+        <div class="library-heading">
+          <div>
+            <h2 id="logsTitle">日志与笔记</h2>
+            <p class="field-hint" id="logsStatus" role="status" aria-live="polite">正在读取云端日志…</p>
+          </div>
+          <button type="button" class="secondary" id="refreshLogs">刷新</button>
+        </div>
+        <section id="logComposer" class="panel log-composer" aria-labelledby="composerTitle">
+          <h3 id="composerTitle">新增记录</h3>
+          <form id="logForm">
+            <fieldset>
+              <legend>记录类型</legend>
+              <div class="log-types">
+                <label class="log-type-option"><input type="radio" name="logKind" value="optimization" checked> 策略优化</label>
+                <label class="log-type-option"><input type="radio" name="logKind" value="note"> 普通笔记</label>
+              </div>
+            </fieldset>
+            <label class="field" for="logContent">
+              <span>记录内容 <span class="required">*</span></span>
+              <textarea id="logContent" maxlength="10000" required rows="5" placeholder="记录策略调整、回测变化、交易心得或待验证的想法…"></textarea>
+            </label>
+            <div class="log-form-note">
+              <span>保存后其他访问者也能查看。</span><span id="logLength">0 / 10000</span>
+            </div>
+            <div class="form-footer">
+              <p id="logFormStatus" role="status" aria-live="polite"></p>
+              <button class="primary" type="submit" id="saveLog">保存记录</button>
+            </div>
+          </form>
+        </section>
+        <div id="logList" class="log-timeline" aria-label="策略日志，最新在前"></div>
+        <button type="button" class="secondary more" id="moreLogs" hidden>加载更早记录</button>
+      </section>
+    </div>
+  </main>
+  <dialog id="imageDialog" aria-labelledby="imageTitle">
+    <header class="dialog-header">
+      <h2 id="imageTitle"></h2>
+      <button type="button" class="secondary" id="closeImage">关闭</button>
+    </header>
+    <img id="fullImage" alt="">
+  </dialog>
+</body>
+</html>
