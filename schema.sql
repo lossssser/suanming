@@ -40,3 +40,18 @@ CREATE TABLE IF NOT EXISTS trpg_rooms (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS stock_strategies (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stock_strategy_images (
+  strategy_id TEXT NOT NULL REFERENCES stock_strategies(id) ON DELETE CASCADE,
+  period TEXT NOT NULL CHECK (period IN ('3m', '6m', '1y', '3y')),
+  mime_type TEXT NOT NULL,
+  image_base64 TEXT NOT NULL,
+  PRIMARY KEY (strategy_id, period)
+);

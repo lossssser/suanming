@@ -25,6 +25,15 @@
       }
     }
 
+    if (url.pathname === "/stock-strategies" || url.pathname.startsWith("/stock-strategies/")) {
+      try {
+        return await handleStockStrategies(request, env, url);
+      } catch (error) {
+        console.error("Stock strategies:", error);
+        return json({ error: "A股策略服务暂时不可用，请稍后重试。" }, 500);
+      }
+    }
+
     if (url.pathname === "/trpg") {
       try {
         return await handleTrpg(request, env, url);
@@ -59,6 +68,177 @@
     }
   },
 };
+
+const STOCK_PERIODS = ["3m", "6m", "1y", "3y"];
+const STOCK_MAX_IMAGE_BYTES = 750 * 1024;
+const STOCK_MAX_IMAGE_BASE64 = 4 * Math.ceil(STOCK_MAX_IMAGE_BYTES / 3);
+const STOCK_MAX_REQUEST_BYTES = 4500000;
+
+async function ensureStockStrategyTables(db) {
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS stock_strategies (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS stock_strategy_images (
+      strategy_id TEXT NOT NULL REFERENCES stock_strategies(id) ON DELETE CASCADE,
+      period TEXT NOT NULL CHECK (period IN ('3m', '6m', '1y', '3y')),
+      mime_type TEXT NOT NULL,
+      image_base64 TEXT NOT NULL,
+      PRIMARY KEY (strategy_id, period)
+    )`),
+  ]);
+}
+
+// These endpoints are shared like the existing public site; the entry code is not authentication.
+function stockResponse(data, status = 200) {
+  return Response.json(data, { status, headers: { ...corsHeaders(), "Cache-Control": "no-store" } });
+}
+
+async function readStockRequest(request) {
+  const declaredLength = Number(request.headers.get("Content-Length") || 0);
+  if (declaredLength > STOCK_MAX_REQUEST_BYTES) throw new RangeError("上传内容过大。");
+  if (!request.body) throw new SyntaxError("缺少请求内容。");
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > STOCK_MAX_REQUEST_BYTES) {
+        await reader.cancel();
+        throw new RangeError("上传内容过大。");
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return JSON.parse(text);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function stockImageType(binary) {
+  const isPng = binary.startsWith("\x89PNG\r\n\x1a\n");
+  const isJpeg = binary.startsWith("\xff\xd8\xff");
+  const isWebp = binary.startsWith("RIFF") && binary.slice(8, 12) === "WEBP";
+  return isPng ? "image/png" : isJpeg ? "image/jpeg" : isWebp ? "image/webp" : "";
+}
+
+async function handleStockStrategies(request, env, url) {
+  if (!env.DB) return stockResponse({ error: "策略库数据库尚未连接，请检查 Worker 的 DB 绑定。" }, 503);
+
+  const screenshotPath = url.pathname.match(/^\/stock-strategies\/([0-9a-f-]{36})\/images\/(3m|6m|1y|3y)$/);
+  if (url.pathname !== "/stock-strategies" && !screenshotPath) {
+    return stockResponse({ error: "资源不存在。" }, 404);
+  }
+  if (request.method !== "GET" && (request.method !== "POST" || screenshotPath)) {
+    return stockResponse({ error: "请求方式不支持。" }, 405);
+  }
+
+  await ensureStockStrategyTables(env.DB);
+  if (screenshotPath) {
+    const image = await env.DB.prepare(
+      "SELECT mime_type, image_base64 FROM stock_strategy_images WHERE strategy_id = ? AND period = ?"
+    ).bind(screenshotPath[1], screenshotPath[2]).first();
+    if (!image) return stockResponse({ error: "截图不存在。" }, 404);
+    const bytes = Uint8Array.from(atob(image.image_base64), (character) => character.charCodeAt(0));
+    return new Response(bytes, {
+      headers: {
+        ...corsHeaders(),
+        "Content-Type": image.mime_type,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "public, max-age=86400",
+      },
+    });
+  }
+
+  if (request.method === "GET") {
+    const cursor = Number(url.searchParams.get("before") || 0);
+    if (!Number.isSafeInteger(cursor) || cursor < 0) {
+      return stockResponse({ error: "分页参数无效。" }, 400);
+    }
+    const clause = cursor ? "WHERE s.rowid < ?" : "";
+    const query = env.DB.prepare(`SELECT s.rowid AS cursor, s.id, s.name, s.content, s.created_at,
+      (SELECT group_concat(i.period) FROM stock_strategy_images i WHERE i.strategy_id = s.id) AS periods
+      FROM stock_strategies s ${clause} ORDER BY s.rowid DESC LIMIT 13`);
+    const { results = [] } = await (cursor ? query.bind(cursor) : query).all();
+    const page = results.slice(0, 12);
+    return stockResponse({
+      strategies: page.map((row) => ({
+        id: row.id,
+        name: row.name,
+        content: row.content,
+        created_at: row.created_at,
+        periods: STOCK_PERIODS.filter((period) => (row.periods || "").split(",").includes(period)),
+      })),
+      nextCursor: results.length > 12 ? page[page.length - 1].cursor : null,
+    });
+  }
+
+  let body;
+  try {
+    body = await readStockRequest(request);
+  } catch (error) {
+    return stockResponse({ error: error instanceof RangeError ? error.message : "无法读取提交的数据。" },
+      error instanceof RangeError ? 413 : 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return stockResponse({ error: "提交格式无效。" }, 400);
+  }
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const content = typeof body.content === "string" ? body.content.trim() : "";
+  if (!name || name.length > 80 || !content || content.length > 20000) {
+    return stockResponse({ error: "请填写策略名称（最多80字）与策略内容（最多20000字）。" }, 400);
+  }
+
+  if (!Array.isArray(body.images) || body.images.length < 1 || body.images.length > 4) {
+    return stockResponse({ error: "四种回测周期至少上传一张截图，每种最多一张。" }, 400);
+  }
+
+  const images = [];
+  const usedPeriods = new Set();
+  for (const image of body.images) {
+    if (!image || !STOCK_PERIODS.includes(image.period) || usedPeriods.has(image.period)) {
+      return stockResponse({ error: "回测周期无效或重复。" }, 400);
+    }
+    const base64 = image.base64;
+    if (typeof base64 !== "string" || !base64.length || base64.length > STOCK_MAX_IMAGE_BASE64 ||
+      base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+      return stockResponse({ error: "截图格式无效或超过750KB，请重新选择截图。" }, 400);
+    }
+
+    let binary;
+    try { binary = atob(base64); } catch {
+      return stockResponse({ error: "截图无法读取，请重新选择。" }, 400);
+    }
+    const mimeType = stockImageType(binary);
+    if (!mimeType || binary.length > STOCK_MAX_IMAGE_BYTES) {
+      return stockResponse({ error: "仅支持750KB以内的 JPG、PNG、WebP 截图。" }, 400);
+    }
+    usedPeriods.add(image.period);
+    images.push({ period: image.period, mimeType, base64 });
+  }
+
+  const id = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  // D1 batch is atomic; a failed image write cannot leave an incomplete strategy.
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO stock_strategies (id, name, content, created_at) VALUES (?, ?, ?, ?)")
+      .bind(id, name, content, createdAt),
+    ...images.map((image) => env.DB.prepare(
+      "INSERT INTO stock_strategy_images (strategy_id, period, mime_type, image_base64) VALUES (?, ?, ?, ?)"
+    ).bind(id, image.period, image.mimeType, image.base64)),
+  ]);
+  return stockResponse({
+    strategy: { id, name, content, created_at: createdAt, periods: STOCK_PERIODS.filter((period) => usedPeriods.has(period)) },
+  }, 201);
+}
 
 const POST_CATEGORIES = new Set(["工具建议", "功能改进", "问题反馈", "其他"]);
 
