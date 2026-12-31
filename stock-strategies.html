@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>A股策略库 · 十三的小工具</title>
+  <link rel="stylesheet" href="stock-strategies.css?v=20261231">
+  <script src="stock-strategies.js?v=20261231" defer></script>
+</head>
+<body>
+  <main class="strategy-shell">
+    <a class="back-link" href="index.html">← 返回主页</a>
+    <header class="hero">
+      <div>
+        <h1>A股策略库</h1>
+        <p>整理交易策略与回测截图，云端共享，跨设备查看。</p>
+      </div>
+      <button class="primary hero-button" type="button" id="newStrategy">＋ 新建策略</button>
+    </header>
+
+    <section id="entryPanel" class="panel entry" aria-labelledby="entryTitle" hidden>
+      <div class="panel-heading">
+        <h2 id="entryTitle">新建策略卡片</h2>
+        <button type="button" class="secondary" id="cancelStrategy">取消</button>
+      </div>
+      <form id="strategyForm">
+        <label class="field">
+          <span>策略名称 <span class="required">*</span></span>
+          <input id="strategyName" type="text" required maxlength="80" placeholder="例如：策略 A — KDJ 金叉">
+        </label>
+        <label class="field">
+          <span>策略内容 <span class="required">*</span></span>
+          <textarea id="strategyContent" required maxlength="20000" rows="9" placeholder="记录选股条件、买卖规则、持股周期、风险控制等"></textarea>
+        </label>
+        <fieldset>
+          <legend>回测截图 <span class="required">*</span></legend>
+          <p class="field-hint" id="imageHint">四种周期至少上传一张，每个周期最多一张。支持 JPG、PNG、WebP，大图将自动压缩。</p>
+          <div class="upload-grid" id="uploadGrid" aria-describedby="imageHint"></div>
+        </fieldset>
+        <div class="form-footer">
+          <p id="formStatus" role="status" aria-live="polite"></p>
+          <button class="primary" type="submit" id="publishStrategy">保存策略</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="library" aria-labelledby="libraryTitle">
+      <div class="library-heading">
+        <div>
+          <h2 id="libraryTitle">策略卡片</h2>
+          <p id="listStatus" role="status" aria-live="polite">正在加载云端策略…</p>
+        </div>
+        <button class="secondary" type="button" id="refreshStrategies">刷新</button>
+      </div>
+      <div class="strategy-grid" id="strategyList"></div>
+      <button class="secondary more" id="loadMore" type="button" hidden>加载更多</button>
+    </section>
+  </main>
+  <dialog id="imageDialog" aria-labelledby="imageTitle">
+    <header class="dialog-header">
+      <h2 id="imageTitle"></h2>
+      <button type="button" class="secondary" id="closeImage">关闭</button>
+    </header>
+    <img id="fullImage" alt="">
+  </dialog>
+</body>
+</html>
