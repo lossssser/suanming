@@ -73,6 +73,9 @@ const STOCK_PERIODS = ["3m", "6m", "1y", "3y"];
 const STOCK_MAX_IMAGE_BYTES = 750 * 1024;
 const STOCK_MAX_IMAGE_BASE64 = 4 * Math.ceil(STOCK_MAX_IMAGE_BYTES / 3);
 const STOCK_MAX_REQUEST_BYTES = 4500000;
+const STOCK_LOG_KINDS = ["optimization", "note"];
+const STOCK_LOG_LIMIT = 10000;
+const STOCK_LOG_PAGE = 20;
 
 async function ensureStockStrategyTables(db) {
   await db.batch([
@@ -89,6 +92,14 @@ async function ensureStockStrategyTables(db) {
       image_base64 TEXT NOT NULL,
       PRIMARY KEY (strategy_id, period)
     )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS stock_strategy_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      strategy_id TEXT NOT NULL REFERENCES stock_strategies(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('optimization', 'note')),
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`),
+    db.prepare("CREATE INDEX IF NOT EXISTS stock_strategy_logs_strategy_id ON stock_strategy_logs (strategy_id, id)"),
   ]);
 }
 
@@ -97,9 +108,9 @@ function stockResponse(data, status = 200) {
   return Response.json(data, { status, headers: { ...corsHeaders(), "Cache-Control": "no-store" } });
 }
 
-async function readStockRequest(request) {
+async function readStockRequest(request, maxBytes = STOCK_MAX_REQUEST_BYTES) {
   const declaredLength = Number(request.headers.get("Content-Length") || 0);
-  if (declaredLength > STOCK_MAX_REQUEST_BYTES) throw new RangeError("上传内容过大。");
+  if (declaredLength > maxBytes) throw new RangeError("上传内容过大。");
   if (!request.body) throw new SyntaxError("缺少请求内容。");
   const reader = request.body.getReader();
   const decoder = new TextDecoder();
@@ -110,7 +121,7 @@ async function readStockRequest(request) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > STOCK_MAX_REQUEST_BYTES) {
+      if (size > maxBytes) {
         await reader.cancel();
         throw new RangeError("上传内容过大。");
       }
@@ -133,19 +144,30 @@ function stockImageType(binary) {
 async function handleStockStrategies(request, env, url) {
   if (!env.DB) return stockResponse({ error: "策略库数据库尚未连接，请检查 Worker 的 DB 绑定。" }, 503);
 
-  const screenshotPath = url.pathname.match(/^\/stock-strategies\/([0-9a-f-]{36})\/images\/(3m|6m|1y|3y)$/);
-  if (url.pathname !== "/stock-strategies" && !screenshotPath) {
-    return stockResponse({ error: "资源不存在。" }, 404);
-  }
-  if (request.method !== "GET" && (request.method !== "POST" || screenshotPath)) {
+  const strategyPath = url.pathname.match(/^\/stock-strategies\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/(logs|images\/(3m|6m|1y|3y)))?$/);
+  const isList = url.pathname === "/stock-strategies";
+  if (!isList && !strategyPath) return stockResponse({ error: "资源不存在。" }, 404);
+  const strategyId = strategyPath?.[1];
+  const isLogs = strategyPath?.[2] === "logs";
+  const screenshotPeriod = strategyPath?.[3];
+  if (request.method !== "GET" && (request.method !== "POST" || (!isList && !isLogs))) {
     return stockResponse({ error: "请求方式不支持。" }, 405);
   }
 
   await ensureStockStrategyTables(env.DB);
-  if (screenshotPath) {
+  if (isLogs) return handleStockStrategyLogs(request, env.DB, url, strategyId);
+  if (strategyId && !screenshotPeriod) {
+    const row = await env.DB.prepare(`SELECT s.id, s.name, s.content, s.created_at,
+      (SELECT group_concat(i.period) FROM stock_strategy_images i WHERE i.strategy_id = s.id) AS periods,
+      (SELECT count(*) FROM stock_strategy_logs l WHERE l.strategy_id = s.id) AS log_count
+      FROM stock_strategies s WHERE s.id = ?`).bind(strategyId).first();
+    if (!row) return stockResponse({ error: "策略不存在，可能已被移除。" }, 404);
+    return stockResponse({ strategy: stockStrategyRecord(row) });
+  }
+  if (screenshotPeriod) {
     const image = await env.DB.prepare(
       "SELECT mime_type, image_base64 FROM stock_strategy_images WHERE strategy_id = ? AND period = ?"
-    ).bind(screenshotPath[1], screenshotPath[2]).first();
+    ).bind(strategyId, screenshotPeriod).first();
     if (!image) return stockResponse({ error: "截图不存在。" }, 404);
     const bytes = Uint8Array.from(atob(image.image_base64), (character) => character.charCodeAt(0));
     return new Response(bytes, {
@@ -165,18 +187,13 @@ async function handleStockStrategies(request, env, url) {
     }
     const clause = cursor ? "WHERE s.rowid < ?" : "";
     const query = env.DB.prepare(`SELECT s.rowid AS cursor, s.id, s.name, s.content, s.created_at,
-      (SELECT group_concat(i.period) FROM stock_strategy_images i WHERE i.strategy_id = s.id) AS periods
+      (SELECT group_concat(i.period) FROM stock_strategy_images i WHERE i.strategy_id = s.id) AS periods,
+      (SELECT count(*) FROM stock_strategy_logs l WHERE l.strategy_id = s.id) AS log_count
       FROM stock_strategies s ${clause} ORDER BY s.rowid DESC LIMIT 13`);
     const { results = [] } = await (cursor ? query.bind(cursor) : query).all();
     const page = results.slice(0, 12);
     return stockResponse({
-      strategies: page.map((row) => ({
-        id: row.id,
-        name: row.name,
-        content: row.content,
-        created_at: row.created_at,
-        periods: STOCK_PERIODS.filter((period) => (row.periods || "").split(",").includes(period)),
-      })),
+      strategies: page.map(stockStrategyRecord),
       nextCursor: results.length > 12 ? page[page.length - 1].cursor : null,
     });
   }
@@ -236,8 +253,68 @@ async function handleStockStrategies(request, env, url) {
     ).bind(id, image.period, image.mimeType, image.base64)),
   ]);
   return stockResponse({
-    strategy: { id, name, content, created_at: createdAt, periods: STOCK_PERIODS.filter((period) => usedPeriods.has(period)) },
+    strategy: { id, name, content, created_at: createdAt, periods: STOCK_PERIODS.filter((period) => usedPeriods.has(period)), log_count: 0 },
   }, 201);
+}
+
+function stockStrategyRecord(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    content: row.content,
+    created_at: row.created_at,
+    periods: STOCK_PERIODS.filter((period) => (row.periods || "").split(",").includes(period)),
+    log_count: Number(row.log_count || 0),
+  };
+}
+
+async function handleStockStrategyLogs(request, db, url, strategyId) {
+  const exists = await db.prepare("SELECT id FROM stock_strategies WHERE id = ?").bind(strategyId).first();
+  if (!exists) return stockResponse({ error: "策略不存在。" }, 404);
+
+  if (request.method === "GET") {
+    const before = Number(url.searchParams.get("before") || 0);
+    const after = Number(url.searchParams.get("after") || 0);
+    if (!Number.isSafeInteger(before) || !Number.isSafeInteger(after) ||
+      before < 0 || after < 0 || (before && after)) {
+      return stockResponse({ error: "日志分页参数无效。" }, 400);
+    }
+
+    let clause = "";
+    const bindings = [strategyId];
+    if (before) { clause = " AND id < ?"; bindings.push(before); }
+    if (after) { clause = " AND id > ?"; bindings.push(after); }
+    const order = after ? "ASC" : "DESC";
+    const { results = [] } = await db.prepare(`SELECT id, kind, content, created_at
+      FROM stock_strategy_logs WHERE strategy_id = ?${clause}
+      ORDER BY id ${order} LIMIT 21`).bind(...bindings).all();
+    const logs = results.slice(0, STOCK_LOG_PAGE);
+    const last = logs[logs.length - 1];
+    return stockResponse({
+      logs,
+      nextCursor: !after && results.length > STOCK_LOG_PAGE ? last.id : null,
+      nextAfter: after && results.length > STOCK_LOG_PAGE ? last.id : null,
+    });
+  }
+
+  let body;
+  try {
+    body = await readStockRequest(request, 80000);
+  } catch (error) {
+    return stockResponse({ error: error instanceof RangeError ? "日志内容过长。" : "无法读取日志内容。" },
+      error instanceof RangeError ? 413 : 400);
+  }
+  const kind = body?.kind;
+  const content = typeof body?.content === "string" ? body.content.trim() : "";
+  if (!STOCK_LOG_KINDS.includes(kind) || !content || content.length > STOCK_LOG_LIMIT) {
+    return stockResponse({ error: "请选择日志类型并填写内容（最多10000字）。" }, 400);
+  }
+
+  const log = await db.prepare(`INSERT INTO stock_strategy_logs
+    (strategy_id, kind, content, created_at) VALUES (?, ?, ?, ?)
+    RETURNING id, kind, content, created_at`)
+    .bind(strategyId, kind, content, new Date().toISOString()).first();
+  return stockResponse({ log }, 201);
 }
 
 const POST_CATEGORIES = new Set(["工具建议", "功能改进", "问题反馈", "其他"]);

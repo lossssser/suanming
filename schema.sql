@@ -55,3 +55,12 @@ CREATE TABLE IF NOT EXISTS stock_strategy_images (
   image_base64 TEXT NOT NULL,
   PRIMARY KEY (strategy_id, period)
 );
+
+CREATE TABLE IF NOT EXISTS stock_strategy_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  strategy_id TEXT NOT NULL REFERENCES stock_strategies(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('optimization', 'note')),
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS stock_strategy_logs_strategy_id ON stock_strategy_logs (strategy_id, id);

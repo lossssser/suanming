@@ -288,7 +288,12 @@ function renderStrategies() {
   }
   for (const strategy of strategies) {
     const card = document.createElement("article");
-    card.className = "panel strategy-card";
+    card.className = "panel strategy-card strategy-card-link";
+    const detailUrl = "stock-strategy-detail.html?id=" + encodeURIComponent(strategy.id);
+    card.addEventListener("click", (event) => {
+      if (event.target.closest("button, a, input, textarea") || window.getSelection()?.toString()) return;
+      window.location.href = detailUrl;
+    });
     const heading = document.createElement("header");
     heading.className = "card-title";
     const title = document.createElement("h3");
@@ -328,7 +333,17 @@ function renderStrategies() {
       });
       screenshots.append(button);
     }
-    card.append(heading, content, screenshotTitle, screenshots);
+    const footer = document.createElement("footer");
+    footer.className = "strategy-card-footer";
+    const count = document.createElement("span");
+    count.textContent = Number(strategy.log_count || 0) + " 条日志 / 笔记";
+    const detail = document.createElement("a");
+    detail.className = "detail-link";
+    detail.href = detailUrl;
+    detail.textContent = "查看详情 →";
+    detail.setAttribute("aria-label", "查看 " + strategy.name + " 的详情、日志和笔记");
+    footer.append(count, detail);
+    card.append(heading, content, screenshotTitle, screenshots, footer);
     list.append(card);
   }
   moreButton.hidden = !nextCursor;
