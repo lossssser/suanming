@@ -1,9 +1,10 @@
 name = "suanming-api"
 main = "worker.js"
 compatibility_date = "2026-06-16"
+keep_vars = true
 
-# After creating a D1 database, uncomment and fill these fields if deploying with Wrangler.
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "suanming_posts"
-# database_id = "replace-with-your-d1-database-id"
+# Reuse the existing production database. Do not create a new D1 database.
+[[d1_databases]]
+binding = "DB"
+database_name = "suanming_db"
+database_id = "c8663757-5bcc-40b8-b9ce-aa389f6b0ccf"
