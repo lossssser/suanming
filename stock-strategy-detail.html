@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>策略详情 · A股策略库</title>
-  <link rel="stylesheet" href="stock-strategies.css?v=20261231-logs">
-  <script src="stock-strategy-detail.js?v=20261231-logs" defer></script>
+  <link rel="stylesheet" href="stock-strategies.css?v=20270102-docs">
+  <script src="stock-document-editor.js?v=20270102-docs" defer></script>
+  <script src="stock-strategy-detail.js?v=20270102-docs" defer></script>
 </head>
 <body>
   <main class="strategy-shell detail-shell">
@@ -47,12 +48,10 @@
                 <label class="log-type-option"><input type="radio" name="logKind" value="note"> 普通笔记</label>
               </div>
             </fieldset>
-            <label class="field" for="logContent">
+            <div class="field">
               <span>记录内容 <span class="required">*</span></span>
-              <textarea id="logContent" maxlength="10000" required rows="5" placeholder="记录策略调整、回测变化、交易心得或待验证的想法…"></textarea>
-            </label>
-            <div class="log-form-note">
-              <span>保存后其他访问者也能查看。</span><span id="logLength">0 / 10000</span>
+              <div id="logContent" class="document-input"></div>
+              <p class="document-hint">可在文字间插入或粘贴图片。保存后其他访问者也能查看。</p>
             </div>
             <div class="form-footer">
               <p id="logFormStatus" role="status" aria-live="polite"></p>

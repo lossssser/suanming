@@ -139,3 +139,30 @@ dialog::backdrop { background: rgba(13, 24, 31, .75); }
   .log-composer > h3 { padding: 16px 16px 0; }
   .log-entry { padding: 14px; }
 }
+
+/* Shared, cursor-based text and image editor for strategies and logs. */
+.document-input { min-width: 0; border: 1px solid var(--line); background: #fff; border-radius: 7px; overflow: hidden; }
+.document-input:focus-within { border-color: #72bab3; }
+.document-toolbar { position: relative; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 9px 11px; border-bottom: 1px solid var(--line); background: #f5f8f8; }
+.document-toolbar button { min-height: 38px; padding: 7px 11px; font-size: 14px; }
+.document-add-image { color: var(--accent-dark); }
+.document-remove-image { color: var(--danger); }
+.document-file { position: absolute; width: 1px; height: 1px; padding: 0; opacity: 0; overflow: hidden; pointer-events: none; }
+.document-editor { min-height: 215px; padding: 14px; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; line-height: 1.75; caret-color: var(--accent-dark); }
+.document-editor[data-empty="true"]::before { content: attr(data-placeholder); color: #92999c; pointer-events: none; }
+.document-editor[contenteditable="false"] { background: #f9fbfb; }
+.document-editor img { display: block; max-width: 100%; max-height: 520px; width: auto; height: auto; object-fit: contain; margin: 10px 0; border-radius: 5px; cursor: pointer; }
+.document-editor img[data-selected="1"] { outline: 3px solid var(--accent); outline-offset: 3px; }
+.document-footer { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; min-height: 36px; padding: 8px 11px; border-top: 1px solid #e9edef; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.document-count { margin-left: auto; flex-shrink: 0; }
+.document-footer .error { color: var(--danger); }
+.document-hint { margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.log-composer .document-editor { min-height: 150px; }
+.document-body { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; color: #3f474a; }
+.document-image { display: block; max-width: 100%; width: fit-content; min-height: 0; padding: 0; margin: 12px 0; border: 1px solid var(--line); border-radius: 6px; background: #f7f9fa; overflow: hidden; cursor: zoom-in; }
+.document-image img { display: block; max-width: 100%; max-height: 640px; width: auto; height: auto; object-fit: contain; }
+@media (max-width: 480px) {
+  .document-toolbar { padding: 8px; }
+  .document-editor { padding: 11px; min-height: 185px; }
+  .document-footer { padding: 7px 9px; }
+}

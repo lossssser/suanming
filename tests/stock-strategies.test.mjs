@@ -12,7 +12,9 @@ function createDb() {
       bind: (...values) => prepare(sql, values),
       all: async () => ({ results: sqlite.prepare(sql).all(...params) }),
       first: async () => sqlite.prepare(sql).get(...params) || null,
-      run: async () => sqlite.prepare(sql).run(...params),
+      run: async () => /\bRETURNING\b/i.test(sql)
+        ? { results: sqlite.prepare(sql).all(...params) }
+        : sqlite.prepare(sql).run(...params),
     };
   }
   return {
@@ -45,7 +47,7 @@ const post = (db, body) => worker.fetch(new Request(endpoint, {
 test("empty cloud list, validate required screenshot, persist text and image for other clients", async () => {
   const db = createDb();
   try {
-    assert.deepEqual(await (await get(db)).json(), { strategies: [], nextCursor: null });
+    assert.deepEqual(await (await get(db)).json(), { strategies: [], nextCursor: null, documentVersion: 1 });
     for (const bad of [
       { ...valid, images: [] },
       { ...valid, name: " " },
@@ -185,5 +187,93 @@ test("logs page newest first and forward sync does not miss older unseen entries
     assert.deepEqual(forward3.logs, saved.slice(41));
     assert.equal(forward3.nextAfter, null);
     assert.equal((await get(db, "/" + id + "/logs?before=2&after=1")).status, 400);
+  } finally { db.sqlite.close(); }
+});
+
+test("rich strategy and log documents retain text/image order and keep binary data out of API lists", async () => {
+  const db = createDb();
+  try {
+    const blocks = [
+      { type: "text", text: "第一步：筛选股票\n" },
+      { type: "image", base64: png },
+      { type: "text", text: "第二步：验证条件\n" },
+      { type: "image", base64: png },
+      { type: "text", text: "最后：记录结果" },
+    ];
+    const response = await post(db, { ...valid, blocks });
+    assert.equal(response.status, 201);
+    const { strategy } = await response.json();
+    assert.deepEqual(strategy.blocks.map((b) => b.type), blocks.map((b) => b.type));
+    assert.equal(strategy.blocks[2].text, blocks[2].text);
+    assert.notEqual(strategy.blocks[1].id, strategy.blocks[3].id);
+    assert.equal(strategy.content, "第一步：筛选股票\n\n第二步：验证条件\n\n最后：记录结果");
+    const detail = await (await get(db, "/" + strategy.id)).json();
+    assert.equal(detail.documentVersion, 1);
+    assert.deepEqual(detail.strategy, strategy);
+    assert.deepEqual((await (await get(db)).json()).strategies, [strategy]);
+    assert.equal(JSON.stringify(detail).includes(png), false);
+    const imagePath = "/" + strategy.id + "/inline-images/" + strategy.blocks[1].id;
+    const image = await get(db, imagePath);
+    assert.equal(image.headers.get("Content-Type"), "image/png");
+    assert.equal(image.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.equal(Buffer.from(await image.arrayBuffer()).toString("base64"), png);
+
+    const logResponse = await postLog(db, strategy.id, { kind: "note", blocks });
+    assert.equal(logResponse.status, 201);
+    const { log } = await logResponse.json();
+    assert.deepEqual(log.blocks.map((b) => b.type), blocks.map((b) => b.type));
+    assert.equal(log.blocks[4].text, blocks[4].text);
+    const logs = await (await get(db, "/" + strategy.id + "/logs")).json();
+    assert.deepEqual(logs.logs, [log]);
+    assert.equal(JSON.stringify(logs).includes(png), false);
+    assert.equal((await get(db, "/" + strategy.id + "/inline-images/" + log.blocks[1].id)).status, 200);
+    const other = (await (await post(db, valid)).json()).strategy.id;
+    assert.equal((await get(db, "/" + other + "/inline-images/" + log.blocks[1].id)).status, 404);
+    const imageOnly = await postLog(db, strategy.id, { kind: "note", blocks: [{ type: "image", base64: png }] });
+    assert.equal(imageOnly.status, 201);
+    assert.equal((await imageOnly.json()).log.blocks[0].type, "image");
+  } finally { db.sqlite.close(); }
+});
+
+test("reject malformed or oversized rich documents without changing existing records", async () => {
+  const db = createDb();
+  try {
+    const id = (await (await post(db, valid)).json()).strategy.id;
+    const invalid = [
+      [],
+      [{ type: "text", text: " " }],
+      [{ type: "html", html: "<script>alert(1)</script>" }],
+      [{ type: "image", src: "https://example.com/image.png" }],
+      [{ type: "image", base64: "aGVsbG8=" }],
+      [{ type: "image", base64: "A".repeat(1024004) }],
+      Array.from({ length: 9 }, () => ({ type: "image", base64: png })),
+      [{ type: "text", text: "字".repeat(20001) }],
+    ];
+    for (const blocks of invalid) {
+      assert.equal((await post(db, { ...valid, blocks })).status, 400);
+      assert.equal((await postLog(db, id, { kind: "note", blocks })).status, 400);
+    }
+    assert.equal((await postLog(db, id, { kind: "note", blocks: [{ type: "text", text: "字".repeat(10001) }] })).status, 400);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM stock_strategy_inline_images").get().n, 0);
+    assert.equal((await (await get(db, "/" + id)).json()).strategy.content, valid.content);
+    assert.equal((await (await get(db, "/" + id + "/logs")).json()).logs.length, 0);
+    const plain = await postLog(db, id, { kind: "note", blocks: [{ type: "text", text: "<script>原样展示</script>" }] });
+    assert.equal(plain.status, 201);
+    assert.equal((await plain.json()).log.content, "<script>原样展示</script>");
+  } finally { db.sqlite.close(); }
+});
+
+test("rich document image and log writes are atomic on failure", async () => {
+  const db = createDb();
+  try {
+    const id = (await (await post(db, valid)).json()).strategy.id;
+    db.sqlite.exec(`CREATE TRIGGER reject_picture_log BEFORE INSERT ON stock_strategy_logs
+      BEGIN SELECT RAISE(ABORT, 'test transaction failure'); END;`);
+    const response = await postLog(db, id, {
+      kind: "note", blocks: [{ type: "text", text: "before" }, { type: "image", base64: png }],
+    });
+    assert.equal(response.status, 500);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM stock_strategy_inline_images").get().n, 0);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM stock_strategy_logs").get().n, 0);
   } finally { db.sqlite.close(); }
 });

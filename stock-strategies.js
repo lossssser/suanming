@@ -5,9 +5,6 @@ const PERIODS = [
   ["1y", "一年回测截图"],
   ["3y", "三年回测截图"],
 ];
-const MAX_IMAGE_BYTES = 750 * 1024;
-const MAX_SOURCE_BYTES = 25 * 1024 * 1024;
-const ACCEPTED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const $ = (selector) => document.querySelector(selector);
 
 const form = $("#strategyForm");
@@ -29,6 +26,11 @@ let strategies = [];
 let nextCursor = null;
 let loading = false;
 let saving = false;
+let documentVersion = 0;
+const editor = StockDocumentEditor.create($("#strategyContent"), {
+  label: "策略内容", placeholder: "记录选股条件、买卖规则、持股周期、风险控制等…",
+  limit: 20000, onChange: updateControls,
+});
 
 for (const [period, labelText] of PERIODS) {
   const wrapper = document.createElement("div");
@@ -67,8 +69,9 @@ newButton.addEventListener("click", () => {
   $("#strategyName").focus({ preventScroll: true });
 });
 cancelButton.addEventListener("click", () => {
-  if (saving) return;
-  const dirty = $("#strategyName").value || $("#strategyContent").value ||
+  if (saving || editor.isBusy()) return;
+  const draft = editor.value();
+  const dirty = $("#strategyName").value || draft.content || draft.imageCount ||
     [...slots.values()].some((slot) => slot.pending || slot.data);
   if (dirty && !window.confirm("放弃本次未保存的策略吗？")) return;
   resetForm();
@@ -88,11 +91,11 @@ function setFormStatus(message, kind = "") {
 }
 
 function updateControls() {
-  publishButton.disabled = saving || loading || [...slots.values()].some((slot) => slot.pending);
+  publishButton.disabled = saving || loading || editor.isBusy() || [...slots.values()].some((slot) => slot.pending);
   publishButton.textContent = saving ? "正在保存…" : "保存策略";
-  cancelButton.disabled = saving;
+  cancelButton.disabled = saving || editor.isBusy();
   $("#strategyName").disabled = saving;
-  $("#strategyContent").disabled = saving;
+  editor.setDisabled(saving);
   slots.forEach((slot) => {
     slot.input.disabled = saving;
     slot.remove.disabled = saving;
@@ -115,6 +118,7 @@ function clearSlot(slot) {
 
 function resetForm() {
   form.reset();
+  editor.clear();
   slots.forEach(clearSlot);
   setFormStatus("");
 }
@@ -132,7 +136,7 @@ async function selectImage(slot) {
   setFormStatus("");
   updateControls();
   try {
-    const dataUrl = await prepareImage(file);
+    const dataUrl = await StockDocumentEditor.prepareImage(file);
     if (slot.version !== version) return;
     slot.data = dataUrl.split(",")[1];
     slot.preview.src = dataUrl;
@@ -152,57 +156,6 @@ async function selectImage(slot) {
   }
 }
 
-function blobToDataURL(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("无法读取图片。"));
-    reader.onload = () => resolve(reader.result);
-    reader.readAsDataURL(blob);
-  });
-}
-
-function loadImage(blob) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(blob);
-    const image = new Image();
-    image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
-    image.onerror = () => { URL.revokeObjectURL(url); reject(new Error("图片无法打开，请选择 JPG、PNG 或 WebP 截图。")); };
-    image.src = url;
-  });
-}
-
-function canvasBlob(canvas, mimeType, quality) {
-  return new Promise((resolve) => canvas.toBlob(resolve, mimeType, quality));
-}
-
-async function prepareImage(file) {
-  if (!file.size || file.size > MAX_SOURCE_BYTES) throw new Error("请选择25MB以内的图片。");
-  if (!ACCEPTED_TYPES.includes(file.type) && !/\.(png|jpe?g|webp)$/i.test(file.name)) {
-    throw new Error("仅支持 JPG、PNG、WebP 截图。");
-  }
-  const image = await loadImage(file);
-  if (ACCEPTED_TYPES.includes(file.type) && file.size <= MAX_IMAGE_BYTES) return blobToDataURL(file);
-  const canvas = document.createElement("canvas");
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("当前浏览器无法压缩图片。");
-  let scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
-  while (scale > 0.045) {
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-    context.fillStyle = "#fff";
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    for (const quality of [.94, .85, .74, .62]) {
-      const blob = await canvasBlob(canvas, "image/jpeg", quality);
-      if (blob && blob.size <= MAX_IMAGE_BYTES) {
-        return blobToDataURL(blob);
-      }
-    }
-    scale *= .75;
-  }
-  throw new Error("无法压缩到上传大小，请裁剪图片后重试。");
-}
-
 async function apiRequest(url, options = {}) {
   const response = await fetch(url, { cache: "no-store", ...options });
   const body = await response.json().catch(() => null);
@@ -214,13 +167,17 @@ async function apiRequest(url, options = {}) {
 
 async function saveStrategy(event) {
   event.preventDefault();
-  if (saving || loading || [...slots.values()].some((slot) => slot.pending)) return;
+  if (saving || loading || editor.isBusy() || [...slots.values()].some((slot) => slot.pending)) return;
   const name = $("#strategyName").value.trim();
-  const content = $("#strategyContent").value.trim();
+  const draft = editor.value();
   const images = [...slots.values()].filter((slot) => slot.data)
     .map((slot) => ({ period: slot.period, base64: slot.data }));
-  if (!name || !content) {
-    setFormStatus("请填写策略名称和策略内容。", "error");
+  if (!name || !draft.valid) {
+    setFormStatus("请填写策略名称和内容（最多20000字、8张正文图片）。", "error");
+    return;
+  }
+  if (draft.imageCount && documentVersion !== 1) {
+    setFormStatus("图文服务尚未就绪，请刷新列表后重新保存。草稿会保留。", "error");
     return;
   }
   if (!images.length) {
@@ -235,7 +192,7 @@ async function saveStrategy(event) {
     const { strategy } = await apiRequest(API, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, content, images }),
+      body: JSON.stringify({ name, content: draft.content || "（图片内容）", blocks: draft.blocks, images }),
     });
     if (!strategy?.id) throw new Error("服务器未确认保存，请刷新策略列表检查。");
     resetForm();
@@ -263,6 +220,7 @@ async function loadStrategies(append = false) {
   try {
     const url = append ? API + "?before=" + encodeURIComponent(nextCursor) : API;
     const data = await apiRequest(url);
+    documentVersion = data.documentVersion;
     if (!Array.isArray(data.strategies)) throw new Error("云端策略数据格式不正确。");
     const old = append ? strategies : [];
     strategies = [...old, ...data.strategies.filter((item) => !old.some((previous) => previous.id === item.id))];
@@ -306,7 +264,8 @@ function renderStrategies() {
     heading.append(title, date);
     const content = document.createElement("p");
     content.className = "strategy-content";
-    content.textContent = strategy.content;
+    const inlineCount = strategy.blocks?.filter((block) => block.type === "image").length || 0;
+    content.textContent = (strategy.content || "") + (inlineCount ? "\n📷 " + inlineCount + " 张正文图片，进入详情查看" : "");
     const screenshotTitle = document.createElement("h4");
     screenshotTitle.className = "card-screenshot-title";
     screenshotTitle.textContent = "回测截图";
