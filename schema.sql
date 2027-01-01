@@ -64,3 +64,10 @@ CREATE TABLE IF NOT EXISTS stock_strategy_logs (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS stock_strategy_logs_strategy_id ON stock_strategy_logs (strategy_id, id);
+
+CREATE TABLE IF NOT EXISTS stock_strategy_inline_images (
+  id TEXT PRIMARY KEY,
+  strategy_id TEXT NOT NULL REFERENCES stock_strategies(id) ON DELETE CASCADE,
+  mime_type TEXT NOT NULL,
+  image_base64 TEXT NOT NULL
+);

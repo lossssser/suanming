@@ -14,7 +14,6 @@ const $ = (selector) => document.querySelector(selector);
 const dialog = $("#imageDialog");
 const fullImage = $("#fullImage");
 const form = $("#logForm");
-const content = $("#logContent");
 const saveButton = $("#saveLog");
 const refreshButton = $("#refreshLogs");
 const moreButton = $("#moreLogs");
@@ -23,6 +22,7 @@ const formStatus = $("#logFormStatus");
 const logList = $("#logList");
 
 let strategy = null;
+let documentVersion = 0;
 let logs = [];
 let nextCursor = null;
 // Only advance this cursor after a server read. Publishing may return a later id
@@ -33,6 +33,10 @@ let loadingLogs = false;
 let saving = false;
 let loadedLogs = false;
 let refreshTimer = null;
+const editor = StockDocumentEditor.create($("#logContent"), {
+  label: "记录内容", placeholder: "记录策略调整、回测变化、交易心得或待验证的想法…",
+  limit: 10000, onChange: updateControls,
+});
 
 $("#retryDetail").addEventListener("click", loadDetail);
 $("#closeImage").addEventListener("click", () => dialog.close());
@@ -40,9 +44,6 @@ dialog.addEventListener("close", () => fullImage.removeAttribute("src"));
 refreshButton.addEventListener("click", () => syncLogs(true));
 moreButton.addEventListener("click", loadOlderLogs);
 form.addEventListener("submit", saveLog);
-content.addEventListener("input", () => {
-  $("#logLength").textContent = content.value.length + " / 10000";
-});
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && strategy) syncLogs(false);
 });
@@ -95,6 +96,7 @@ async function loadDetail() {
     const data = await apiRequest(DETAIL_API);
     if (data.strategy?.id !== STRATEGY_ID) throw new Error("未能读取策略详情。");
     strategy = data.strategy;
+    documentVersion = data.documentVersion;
     renderDetail();
     $("#detailWorkspace").hidden = false;
     setDetailStatus("");
@@ -108,11 +110,18 @@ async function loadDetail() {
   }
 }
 
+function openDocumentImage(url, label) {
+  $("#imageTitle").textContent = label;
+  fullImage.src = url;
+  fullImage.alt = label;
+  dialog.showModal();
+}
+
 function renderDetail() {
   document.title = strategy.name + " · A股策略库";
   $("#detailName").textContent = strategy.name;
   $("#detailMeta").textContent = "创建于 " + formatDate(strategy.created_at);
-  $("#detailContent").textContent = strategy.content;
+  StockDocumentEditor.render($("#detailContent"), strategy, DETAIL_API, openDocumentImage);
   const screenshots = $("#detailScreenshots");
   screenshots.replaceChildren();
   for (const [period, labelText] of PERIODS) {
@@ -143,7 +152,7 @@ function mergeLogs(incoming) {
   const byId = new Map(logs.map((log) => [log.id, log]));
   for (const log of incoming) byId.set(log.id, log);
   const changed = byId.size !== logs.length || incoming.some((log) => !logs.some((old) => old.id === log.id &&
-    old.content === log.content && old.kind === log.kind));
+    old.content === log.content && old.kind === log.kind && JSON.stringify(old.blocks) === JSON.stringify(log.blocks)));
   logs = [...byId.values()].sort((a, b) => b.id - a.id);
   return changed;
 }
@@ -166,9 +175,9 @@ function updateControls() {
   refreshButton.disabled = loadingLogs || saving;
   moreButton.disabled = loadingLogs || saving;
   moreButton.hidden = !nextCursor;
-  saveButton.disabled = saving;
+  saveButton.disabled = saving || editor.isBusy();
   saveButton.textContent = saving ? "正在保存…" : "保存记录";
-  content.disabled = saving;
+  editor.setDisabled(saving);
   form.querySelectorAll('input[name="logKind"]').forEach((input) => { input.disabled = saving; });
 }
 
@@ -192,8 +201,9 @@ function renderLogs() {
     time.dateTime = log.created_at;
     time.textContent = formatDate(log.created_at);
     header.append(type, time);
-    const text = document.createElement("p");
-    text.textContent = log.content;
+    const text = document.createElement("div");
+    text.className = "document-body log-body";
+    StockDocumentEditor.render(text, log, DETAIL_API, openDocumentImage);
     entry.append(header, text);
     logList.append(entry);
   }
@@ -259,11 +269,17 @@ async function loadOlderLogs() {
 
 async function saveLog(event) {
   event.preventDefault();
-  if (saving || !strategy) return;
-  const value = content.value.trim();
+  if (saving || !strategy || editor.isBusy()) return;
+  const draft = editor.value();
   const kind = form.querySelector('input[name="logKind"]:checked')?.value;
-  if (!value || value.length > 10000 || !Object.hasOwn(KIND_LABELS, kind)) {
-    setFormStatus("请填写记录内容并选择类别。", "error");
+  if (!draft.valid || !Object.hasOwn(KIND_LABELS, kind)) {
+    setFormStatus("请填写内容并选择类别（最多10000字、8张图片）。", "error");
+    return;
+  }
+  if (draft.imageCount && documentVersion !== 1) {
+    setFormStatus("图文服务尚未就绪，请稍后重试。草稿会保留。", "error");
+    // Check again without reloading the page or losing the draft.
+    try { documentVersion = (await apiRequest(DETAIL_API)).documentVersion; } catch {}
     return;
   }
   saving = true;
@@ -273,13 +289,12 @@ async function saveLog(event) {
     const data = await apiRequest(LOG_API, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind, content: value }),
+      body: JSON.stringify({ kind, content: draft.content || "（图片内容）", blocks: draft.blocks }),
     });
     if (!data.log?.id) throw new Error("服务器未确认保存，请刷新日志检查。");
     mergeLogs([data.log]);
     renderLogs();
-    content.value = "";
-    $("#logLength").textContent = "0 / 10000";
+    editor.clear();
     setFormStatus("记录已保存到云端。", "success");
     readyStatus();
   } catch (error) {

@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>A股策略库 · 十三的小工具</title>
-  <link rel="stylesheet" href="stock-strategies.css?v=20261231-logs">
-  <script src="stock-strategies.js?v=20261231-logs" defer></script>
+  <link rel="stylesheet" href="stock-strategies.css?v=20270102-docs">
+  <script src="stock-document-editor.js?v=20270102-docs" defer></script>
+  <script src="stock-strategies.js?v=20270102-docs" defer></script>
 </head>
 <body>
   <main class="strategy-shell">
@@ -29,10 +30,11 @@
           <span>策略名称 <span class="required">*</span></span>
           <input id="strategyName" type="text" required maxlength="80" placeholder="例如：策略 A — KDJ 金叉">
         </label>
-        <label class="field">
+        <div class="field">
           <span>策略内容 <span class="required">*</span></span>
-          <textarea id="strategyContent" required maxlength="20000" rows="9" placeholder="记录选股条件、买卖规则、持股周期、风险控制等"></textarea>
-        </label>
+          <div id="strategyContent" class="document-input"></div>
+          <p class="document-hint">在光标处插入图片，或直接粘贴截图；点击图片可移除。回测截图仍在下方单独上传。</p>
+        </div>
         <fieldset>
           <legend>回测截图 <span class="required">*</span></legend>
           <p class="field-hint" id="imageHint">四种周期至少上传一张，每个周期最多一张。支持 JPG、PNG、WebP，大图将自动压缩。</p>

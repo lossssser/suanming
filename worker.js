@@ -72,7 +72,10 @@
 const STOCK_PERIODS = ["3m", "6m", "1y", "3y"];
 const STOCK_MAX_IMAGE_BYTES = 750 * 1024;
 const STOCK_MAX_IMAGE_BASE64 = 4 * Math.ceil(STOCK_MAX_IMAGE_BYTES / 3);
-const STOCK_MAX_REQUEST_BYTES = 4500000;
+// Up to four backtest screenshots plus eight inline images, stored separately.
+const STOCK_MAX_REQUEST_BYTES = 13000000;
+const STOCK_MAX_INLINE_IMAGES = 8;
+const STOCK_DOCUMENT_PREFIX = "\u001estock-document-v1:";
 const STOCK_LOG_KINDS = ["optimization", "note"];
 const STOCK_LOG_LIMIT = 10000;
 const STOCK_LOG_PAGE = 20;
@@ -100,6 +103,12 @@ async function ensureStockStrategyTables(db) {
       created_at TEXT NOT NULL
     )`),
     db.prepare("CREATE INDEX IF NOT EXISTS stock_strategy_logs_strategy_id ON stock_strategy_logs (strategy_id, id)"),
+    db.prepare(`CREATE TABLE IF NOT EXISTS stock_strategy_inline_images (
+      id TEXT PRIMARY KEY,
+      strategy_id TEXT NOT NULL REFERENCES stock_strategies(id) ON DELETE CASCADE,
+      mime_type TEXT NOT NULL,
+      image_base64 TEXT NOT NULL
+    )`),
   ]);
 }
 
@@ -141,43 +150,117 @@ function stockImageType(binary) {
   return isPng ? "image/png" : isJpeg ? "image/jpeg" : isWebp ? "image/webp" : "";
 }
 
+// Store only ordered text and image IDs in the document; image bytes live in
+// individual rows so lists and logs never need to download embedded base64.
+function stockDocument(body, limit) {
+  const images = [];
+  const blocks = [];
+  let textLength = 0;
+  if (body?.blocks === undefined) {
+    if (typeof body?.content !== "string") throw new Error("请填写内容。");
+    blocks.push({ type: "text", text: body.content.trim() });
+    textLength = body.content.trim().length;
+  } else {
+    if (!Array.isArray(body.blocks) || body.blocks.length > 32) throw new Error("图文内容格式无效。");
+    for (const block of body.blocks) {
+      if (block?.type === "text" && typeof block.text === "string") {
+        textLength += block.text.length;
+        blocks.push({ type: "text", text: block.text });
+      } else if (block?.type === "image") {
+        if (images.length >= STOCK_MAX_INLINE_IMAGES) throw new Error("每篇内容最多插入8张图片。");
+        const base64 = block.base64;
+        if (typeof base64 !== "string" || !base64.length ||
+          base64.length > STOCK_MAX_IMAGE_BASE64 || base64.length % 4 !== 0 ||
+          !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) throw new Error("正文图片格式无效或超过750KB。");
+        let binary;
+        try { binary = atob(base64); } catch { throw new Error("正文图片无法读取。"); }
+        const mimeType = stockImageType(binary);
+        if (!mimeType || binary.length > STOCK_MAX_IMAGE_BYTES) throw new Error("正文图片仅支持750KB以内的 JPG、PNG、WebP。");
+        const id = crypto.randomUUID();
+        images.push({ id, mimeType, base64 });
+        blocks.push({ type: "image", id });
+      } else {
+        throw new Error("仅支持文字和上传的图片。");
+      }
+    }
+  }
+  const content = blocks.map((block) => block.type === "text" ? block.text : "\n").join("").trim();
+  if ((!content && !images.length) || textLength > limit) throw new Error("请输入文字或图片（文字最多" + limit + "字）。");
+  // Escape even plain text that begins with our reserved storage marker.
+  const stored = images.length || content.startsWith(STOCK_DOCUMENT_PREFIX)
+    ? STOCK_DOCUMENT_PREFIX + JSON.stringify(blocks) : content;
+  return { stored, images };
+}
+
+function stockContentRecord(stored) {
+  if (typeof stored === "string" && stored.startsWith(STOCK_DOCUMENT_PREFIX)) {
+    try {
+      const blocks = JSON.parse(stored.slice(STOCK_DOCUMENT_PREFIX.length));
+      if (Array.isArray(blocks) && blocks.length && blocks.every((block) =>
+        (block?.type === "text" && typeof block.text === "string") ||
+        (block?.type === "image" && typeof block.id === "string" && /^[0-9a-f-]{36}$/.test(block.id)))) {
+        const content = blocks.map((block) => block.type === "text" ? block.text : "\n").join("").trim();
+        return { content, blocks };
+      }
+    } catch { /* A pre-existing plain-text record is still readable. */ }
+  }
+  return { content: stored };
+}
+
+function stockInlineImageWrites(db, strategyId, images) {
+  return images.map((image) => db.prepare(
+    "INSERT INTO stock_strategy_inline_images (id, strategy_id, mime_type, image_base64) VALUES (?, ?, ?, ?)"
+  ).bind(image.id, strategyId, image.mimeType, image.base64));
+}
+
+function stockImageResponse(image) {
+  if (!image) return stockResponse({ error: "图片不存在。" }, 404);
+  const bytes = Uint8Array.from(atob(image.image_base64), (character) => character.charCodeAt(0));
+  return new Response(bytes, {
+    headers: {
+      ...corsHeaders(),
+      "Content-Type": image.mime_type,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "public, max-age=86400",
+    },
+  });
+}
+
 async function handleStockStrategies(request, env, url) {
   if (!env.DB) return stockResponse({ error: "策略库数据库尚未连接，请检查 Worker 的 DB 绑定。" }, 503);
 
-  const strategyPath = url.pathname.match(/^\/stock-strategies\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/(logs|images\/(3m|6m|1y|3y)))?$/);
+  const strategyPath = url.pathname.match(/^\/stock-strategies\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/(logs|images\/(3m|6m|1y|3y)|inline-images\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})))?$/);
   const isList = url.pathname === "/stock-strategies";
   if (!isList && !strategyPath) return stockResponse({ error: "资源不存在。" }, 404);
   const strategyId = strategyPath?.[1];
   const isLogs = strategyPath?.[2] === "logs";
   const screenshotPeriod = strategyPath?.[3];
+  const inlineImageId = strategyPath?.[4];
   if (request.method !== "GET" && (request.method !== "POST" || (!isList && !isLogs))) {
     return stockResponse({ error: "请求方式不支持。" }, 405);
   }
 
   await ensureStockStrategyTables(env.DB);
   if (isLogs) return handleStockStrategyLogs(request, env.DB, url, strategyId);
+  if (inlineImageId) {
+    const image = await env.DB.prepare(
+      "SELECT mime_type, image_base64 FROM stock_strategy_inline_images WHERE strategy_id = ? AND id = ?"
+    ).bind(strategyId, inlineImageId).first();
+    return stockImageResponse(image);
+  }
   if (strategyId && !screenshotPeriod) {
     const row = await env.DB.prepare(`SELECT s.id, s.name, s.content, s.created_at,
       (SELECT group_concat(i.period) FROM stock_strategy_images i WHERE i.strategy_id = s.id) AS periods,
       (SELECT count(*) FROM stock_strategy_logs l WHERE l.strategy_id = s.id) AS log_count
       FROM stock_strategies s WHERE s.id = ?`).bind(strategyId).first();
     if (!row) return stockResponse({ error: "策略不存在，可能已被移除。" }, 404);
-    return stockResponse({ strategy: stockStrategyRecord(row) });
+    return stockResponse({ strategy: stockStrategyRecord(row), documentVersion: 1 });
   }
   if (screenshotPeriod) {
     const image = await env.DB.prepare(
       "SELECT mime_type, image_base64 FROM stock_strategy_images WHERE strategy_id = ? AND period = ?"
     ).bind(strategyId, screenshotPeriod).first();
-    if (!image) return stockResponse({ error: "截图不存在。" }, 404);
-    const bytes = Uint8Array.from(atob(image.image_base64), (character) => character.charCodeAt(0));
-    return new Response(bytes, {
-      headers: {
-        ...corsHeaders(),
-        "Content-Type": image.mime_type,
-        "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "public, max-age=86400",
-      },
-    });
+    return stockImageResponse(image);
   }
 
   if (request.method === "GET") {
@@ -194,6 +277,7 @@ async function handleStockStrategies(request, env, url) {
     const page = results.slice(0, 12);
     return stockResponse({
       strategies: page.map(stockStrategyRecord),
+      documentVersion: 1,
       nextCursor: results.length > 12 ? page[page.length - 1].cursor : null,
     });
   }
@@ -209,10 +293,12 @@ async function handleStockStrategies(request, env, url) {
     return stockResponse({ error: "提交格式无效。" }, 400);
   }
   const name = typeof body.name === "string" ? body.name.trim() : "";
-  const content = typeof body.content === "string" ? body.content.trim() : "";
-  if (!name || name.length > 80 || !content || content.length > 20000) {
-    return stockResponse({ error: "请填写策略名称（最多80字）与策略内容（最多20000字）。" }, 400);
+  if (!name || name.length > 80) {
+    return stockResponse({ error: "请填写策略名称（最多80字）。" }, 400);
   }
+  let document;
+  try { document = stockDocument(body, 20000); }
+  catch (error) { return stockResponse({ error: error.message }, 400); }
 
   if (!Array.isArray(body.images) || body.images.length < 1 || body.images.length > 4) {
     return stockResponse({ error: "四种回测周期至少上传一张截图，每种最多一张。" }, 400);
@@ -247,13 +333,14 @@ async function handleStockStrategies(request, env, url) {
   // D1 batch is atomic; a failed image write cannot leave an incomplete strategy.
   await env.DB.batch([
     env.DB.prepare("INSERT INTO stock_strategies (id, name, content, created_at) VALUES (?, ?, ?, ?)")
-      .bind(id, name, content, createdAt),
+      .bind(id, name, document.stored, createdAt),
+    ...stockInlineImageWrites(env.DB, id, document.images),
     ...images.map((image) => env.DB.prepare(
       "INSERT INTO stock_strategy_images (strategy_id, period, mime_type, image_base64) VALUES (?, ?, ?, ?)"
     ).bind(id, image.period, image.mimeType, image.base64)),
   ]);
   return stockResponse({
-    strategy: { id, name, content, created_at: createdAt, periods: STOCK_PERIODS.filter((period) => usedPeriods.has(period)), log_count: 0 },
+    strategy: { id, name, ...stockContentRecord(document.stored), created_at: createdAt, periods: STOCK_PERIODS.filter((period) => usedPeriods.has(period)), log_count: 0 },
   }, 201);
 }
 
@@ -261,7 +348,7 @@ function stockStrategyRecord(row) {
   return {
     id: row.id,
     name: row.name,
-    content: row.content,
+    ...stockContentRecord(row.content),
     created_at: row.created_at,
     periods: STOCK_PERIODS.filter((period) => (row.periods || "").split(",").includes(period)),
     log_count: Number(row.log_count || 0),
@@ -288,7 +375,7 @@ async function handleStockStrategyLogs(request, db, url, strategyId) {
     const { results = [] } = await db.prepare(`SELECT id, kind, content, created_at
       FROM stock_strategy_logs WHERE strategy_id = ?${clause}
       ORDER BY id ${order} LIMIT 21`).bind(...bindings).all();
-    const logs = results.slice(0, STOCK_LOG_PAGE);
+    const logs = results.slice(0, STOCK_LOG_PAGE).map(stockLogRecord);
     const last = logs[logs.length - 1];
     return stockResponse({
       logs,
@@ -299,22 +386,34 @@ async function handleStockStrategyLogs(request, db, url, strategyId) {
 
   let body;
   try {
-    body = await readStockRequest(request, 80000);
+    body = await readStockRequest(request, 8500000);
   } catch (error) {
-    return stockResponse({ error: error instanceof RangeError ? "日志内容过长。" : "无法读取日志内容。" },
+    return stockResponse({ error: error instanceof RangeError ? "日志上传内容过大。" : "无法读取日志内容。" },
       error instanceof RangeError ? 413 : 400);
   }
   const kind = body?.kind;
-  const content = typeof body?.content === "string" ? body.content.trim() : "";
-  if (!STOCK_LOG_KINDS.includes(kind) || !content || content.length > STOCK_LOG_LIMIT) {
-    return stockResponse({ error: "请选择日志类型并填写内容（最多10000字）。" }, 400);
-  }
+  if (!STOCK_LOG_KINDS.includes(kind)) return stockResponse({ error: "请选择日志类型。" }, 400);
+  let document;
+  try { document = stockDocument(body, STOCK_LOG_LIMIT); }
+  catch (error) { return stockResponse({ error: error.message }, 400); }
 
-  const log = await db.prepare(`INSERT INTO stock_strategy_logs
+  const insert = db.prepare(`INSERT INTO stock_strategy_logs
     (strategy_id, kind, content, created_at) VALUES (?, ?, ?, ?)
     RETURNING id, kind, content, created_at`)
-    .bind(strategyId, kind, content, new Date().toISOString()).first();
-  return stockResponse({ log }, 201);
+    .bind(strategyId, kind, document.stored, new Date().toISOString());
+  // Batch image writes and the log together, so failed writes leave no orphan images.
+  let log;
+  if (document.images.length) {
+    const results = await db.batch([...stockInlineImageWrites(db, strategyId, document.images), insert]);
+    log = results[results.length - 1].results[0];
+  } else {
+    log = await insert.first();
+  }
+  return stockResponse({ log: stockLogRecord(log) }, 201);
+}
+
+function stockLogRecord(row) {
+  return { ...row, ...stockContentRecord(row.content) };
 }
 
 const POST_CATEGORIES = new Set(["工具建议", "功能改进", "问题反馈", "其他"]);
