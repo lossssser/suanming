@@ -75,6 +75,8 @@ const STOCK_MAX_IMAGE_BASE64 = 4 * Math.ceil(STOCK_MAX_IMAGE_BYTES / 3);
 // Up to four backtest screenshots plus eight inline images, stored separately.
 const STOCK_MAX_REQUEST_BYTES = 13000000;
 const STOCK_MAX_INLINE_IMAGES = 8;
+const STOCK_STRATEGY_TEXT_LIMIT = 20000;
+const STOCK_SECTION_KEYS = ["selection", "buy", "sell"];
 const STOCK_DOCUMENT_PREFIX = "\u001estock-document-v1:";
 const STOCK_LOG_KINDS = ["optimization", "note"];
 const STOCK_LOG_LIMIT = 10000;
@@ -108,6 +110,12 @@ async function ensureStockStrategyTables(db) {
       strategy_id TEXT NOT NULL REFERENCES stock_strategies(id) ON DELETE CASCADE,
       mime_type TEXT NOT NULL,
       image_base64 TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS stock_strategy_sections (
+      strategy_id TEXT NOT NULL REFERENCES stock_strategies(id) ON DELETE CASCADE,
+      section_key TEXT NOT NULL CHECK (section_key IN ('selection', 'buy', 'sell')),
+      content TEXT NOT NULL,
+      PRIMARY KEY (strategy_id, section_key)
     )`),
   ]);
 }
@@ -189,7 +197,7 @@ function stockDocument(body, limit) {
   // Escape even plain text that begins with our reserved storage marker.
   const stored = images.length || content.startsWith(STOCK_DOCUMENT_PREFIX)
     ? STOCK_DOCUMENT_PREFIX + JSON.stringify(blocks) : content;
-  return { stored, images };
+  return { stored, images, textLength };
 }
 
 function stockContentRecord(stored) {
@@ -205,6 +213,37 @@ function stockContentRecord(stored) {
     } catch { /* A pre-existing plain-text record is still readable. */ }
   }
   return { content: stored };
+}
+
+// Keep the original strategy overview in its original column. New sections
+// have separate rows, so legacy documents and image references need no rewrite.
+function stockStrategyDocuments(body) {
+  const document = stockDocument(body, STOCK_STRATEGY_TEXT_LIMIT);
+  const sections = [];
+  if (body.sections !== undefined) {
+    if (!body.sections || typeof body.sections !== "object" || Array.isArray(body.sections) ||
+      Object.keys(body.sections).some((key) => !STOCK_SECTION_KEYS.includes(key))) {
+      throw new Error("策略模块格式无效。");
+    }
+    for (const key of STOCK_SECTION_KEYS) {
+      if (Object.hasOwn(body.sections, key)) {
+        const section = body.sections[key];
+        if (!section || typeof section !== "object" || Array.isArray(section)) throw new Error("策略模块格式无效。");
+        sections.push({ key, ...stockDocument(section, STOCK_STRATEGY_TEXT_LIMIT) });
+      }
+    }
+  }
+  const documents = [document, ...sections];
+  const inlineImages = documents.flatMap((item) => item.images);
+  const totalText = documents.reduce((total, item) => total + item.textLength, 0);
+  if (inlineImages.length > STOCK_MAX_INLINE_IMAGES || totalText > STOCK_STRATEGY_TEXT_LIMIT) {
+    throw new Error("四个策略正文模块合计最多20000字、8张正文图片。");
+  }
+  return { document, sections, inlineImages };
+}
+
+function stockSectionRecords(sections) {
+  return Object.fromEntries(sections.map((section) => [section.key, stockContentRecord(section.stored)]));
 }
 
 function stockInlineImageWrites(db, strategyId, images) {
@@ -254,7 +293,14 @@ async function handleStockStrategies(request, env, url) {
       (SELECT count(*) FROM stock_strategy_logs l WHERE l.strategy_id = s.id) AS log_count
       FROM stock_strategies s WHERE s.id = ?`).bind(strategyId).first();
     if (!row) return stockResponse({ error: "策略不存在，可能已被移除。" }, 404);
-    return stockResponse({ strategy: stockStrategyRecord(row), documentVersion: 1 });
+    const { results = [] } = await env.DB.prepare(
+      "SELECT section_key, content FROM stock_strategy_sections WHERE strategy_id = ?"
+    ).bind(strategyId).all();
+    const strategy = stockStrategyRecord(row);
+    if (results.length) strategy.sections = stockSectionRecords(
+      results.map((section) => ({ key: section.section_key, stored: section.content }))
+    );
+    return stockResponse({ strategy, documentVersion: 1, strategySectionsVersion: 1 });
   }
   if (screenshotPeriod) {
     const image = await env.DB.prepare(
@@ -278,6 +324,7 @@ async function handleStockStrategies(request, env, url) {
     return stockResponse({
       strategies: page.map(stockStrategyRecord),
       documentVersion: 1,
+      strategySectionsVersion: 1,
       nextCursor: results.length > 12 ? page[page.length - 1].cursor : null,
     });
   }
@@ -296,9 +343,10 @@ async function handleStockStrategies(request, env, url) {
   if (!name || name.length > 80) {
     return stockResponse({ error: "请填写策略名称（最多80字）。" }, 400);
   }
-  let document;
-  try { document = stockDocument(body, 20000); }
+  let documents;
+  try { documents = stockStrategyDocuments(body); }
   catch (error) { return stockResponse({ error: error.message }, 400); }
+  const { document, sections, inlineImages } = documents;
 
   if (!Array.isArray(body.images) || body.images.length < 1 || body.images.length > 4) {
     return stockResponse({ error: "四种回测周期至少上传一张截图，每种最多一张。" }, 400);
@@ -334,13 +382,20 @@ async function handleStockStrategies(request, env, url) {
   await env.DB.batch([
     env.DB.prepare("INSERT INTO stock_strategies (id, name, content, created_at) VALUES (?, ?, ?, ?)")
       .bind(id, name, document.stored, createdAt),
-    ...stockInlineImageWrites(env.DB, id, document.images),
+    ...stockInlineImageWrites(env.DB, id, inlineImages),
+    ...sections.map((section) => env.DB.prepare(
+      "INSERT INTO stock_strategy_sections (strategy_id, section_key, content) VALUES (?, ?, ?)"
+    ).bind(id, section.key, section.stored)),
     ...images.map((image) => env.DB.prepare(
       "INSERT INTO stock_strategy_images (strategy_id, period, mime_type, image_base64) VALUES (?, ?, ?, ?)"
     ).bind(id, image.period, image.mimeType, image.base64)),
   ]);
   return stockResponse({
-    strategy: { id, name, ...stockContentRecord(document.stored), created_at: createdAt, periods: STOCK_PERIODS.filter((period) => usedPeriods.has(period)), log_count: 0 },
+    strategy: {
+      id, name, ...stockContentRecord(document.stored), created_at: createdAt,
+      periods: STOCK_PERIODS.filter((period) => usedPeriods.has(period)), log_count: 0,
+      ...(sections.length ? { sections: stockSectionRecords(sections) } : {}),
+    },
   }, 201);
 }
 

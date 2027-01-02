@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>策略详情 · A股策略库</title>
-  <link rel="stylesheet" href="stock-strategies.css?v=20270102-docs">
-  <script src="stock-document-editor.js?v=20270102-docs" defer></script>
-  <script src="stock-strategy-detail.js?v=20270102-docs" defer></script>
+  <link rel="stylesheet" href="stock-strategies.css?v=20270102-sections">
+  <script src="stock-document-editor.js?v=20270102-sections" defer></script>
+  <script src="stock-strategy-detail.js?v=20270102-sections" defer></script>
 </head>
 <body>
   <main class="strategy-shell detail-shell">
@@ -22,9 +22,29 @@
         </div>
         <a href="#logComposer" class="hero-button detail-action">＋ 记录日志</a>
       </header>
+      <nav class="module-nav" aria-label="策略模块">
+        <a href="#strategyTitle">策略内容</a>
+        <a href="#selectionTitle">选股条件</a>
+        <a href="#buyTitle">买入信号</a>
+        <a href="#sellTitle">卖出机制</a>
+        <a href="#backtestTitle">回测截图</a>
+        <a href="#logsTitle">日志与笔记</a>
+      </nav>
       <section class="panel detail-panel" aria-labelledby="strategyTitle">
         <h2 id="strategyTitle">策略内容</h2>
         <div id="detailContent" class="detail-content"></div>
+      </section>
+      <section class="panel detail-panel" aria-labelledby="selectionTitle">
+        <h2 id="selectionTitle">选股条件</h2>
+        <div id="detailSelection" class="detail-content"></div>
+      </section>
+      <section class="panel detail-panel" aria-labelledby="buyTitle">
+        <h2 id="buyTitle">买入信号</h2>
+        <div id="detailBuy" class="detail-content"></div>
+      </section>
+      <section class="panel detail-panel" aria-labelledby="sellTitle">
+        <h2 id="sellTitle">卖出机制</h2>
+        <div id="detailSell" class="detail-content"></div>
       </section>
       <section class="panel detail-panel" aria-labelledby="backtestTitle">
         <h2 id="backtestTitle">回测截图</h2>

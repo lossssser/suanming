@@ -122,6 +122,13 @@ function renderDetail() {
   $("#detailName").textContent = strategy.name;
   $("#detailMeta").textContent = "创建于 " + formatDate(strategy.created_at);
   StockDocumentEditor.render($("#detailContent"), strategy, DETAIL_API, openDocumentImage);
+  for (const [key, selector] of [["selection", "#detailSelection"], ["buy", "#detailBuy"], ["sell", "#detailSell"]]) {
+    const container = $(selector);
+    const section = strategy.sections?.[key];
+    container.classList.toggle("empty-module", !section);
+    if (section) StockDocumentEditor.render(container, section, DETAIL_API, openDocumentImage);
+    else container.textContent = "暂无单独记录";
+  }
   const screenshots = $("#detailScreenshots");
   screenshots.replaceChildren();
   for (const [period, labelText] of PERIODS) {

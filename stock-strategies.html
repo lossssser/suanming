@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>A股策略库 · 十三的小工具</title>
-  <link rel="stylesheet" href="stock-strategies.css?v=20270102-docs">
-  <script src="stock-document-editor.js?v=20270102-docs" defer></script>
-  <script src="stock-strategies.js?v=20270102-docs" defer></script>
+  <link rel="stylesheet" href="stock-strategies.css?v=20270102-sections">
+  <script src="stock-document-editor.js?v=20270102-sections" defer></script>
+  <script src="stock-strategies.js?v=20270102-sections" defer></script>
 </head>
 <body>
   <main class="strategy-shell">
@@ -33,13 +33,27 @@
         <div class="field">
           <span>策略内容 <span class="required">*</span></span>
           <div id="strategyContent" class="document-input"></div>
-          <p class="document-hint">在光标处插入图片，或直接粘贴截图；点击图片可移除。回测截图仍在下方单独上传。</p>
+          <p class="document-hint">各正文模块均可插图或粘贴截图。</p>
         </div>
+        <div class="field editor-module">
+          <span>选股条件</span>
+          <div id="selectionContent" class="document-input"></div>
+        </div>
+        <div class="field editor-module">
+          <span>买入信号</span>
+          <div id="buyContent" class="document-input"></div>
+        </div>
+        <div class="field editor-module">
+          <span>卖出机制</span>
+          <div id="sellContent" class="document-input"></div>
+        </div>
+        <p class="document-hint module-total" id="moduleTotal" aria-live="polite">正文合计：0 / 20000 字 · 0 / 8 图</p>
         <fieldset>
           <legend>回测截图 <span class="required">*</span></legend>
           <p class="field-hint" id="imageHint">四种周期至少上传一张，每个周期最多一张。支持 JPG、PNG、WebP，大图将自动压缩。</p>
           <div class="upload-grid" id="uploadGrid" aria-describedby="imageHint"></div>
         </fieldset>
+        <p class="document-hint">策略保存后，可进入详情添加日志与笔记。</p>
         <div class="form-footer">
           <p id="formStatus" role="status" aria-live="polite"></p>
           <button class="primary" type="submit" id="publishStrategy">保存策略</button>
