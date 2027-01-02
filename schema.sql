@@ -71,3 +71,10 @@ CREATE TABLE IF NOT EXISTS stock_strategy_inline_images (
   mime_type TEXT NOT NULL,
   image_base64 TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS stock_strategy_sections (
+  strategy_id TEXT NOT NULL REFERENCES stock_strategies(id) ON DELETE CASCADE,
+  section_key TEXT NOT NULL CHECK (section_key IN ('selection', 'buy', 'sell')),
+  content TEXT NOT NULL,
+  PRIMARY KEY (strategy_id, section_key)
+);

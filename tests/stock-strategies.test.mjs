@@ -47,7 +47,7 @@ const post = (db, body) => worker.fetch(new Request(endpoint, {
 test("empty cloud list, validate required screenshot, persist text and image for other clients", async () => {
   const db = createDb();
   try {
-    assert.deepEqual(await (await get(db)).json(), { strategies: [], nextCursor: null, documentVersion: 1 });
+    assert.deepEqual(await (await get(db)).json(), { strategies: [], nextCursor: null, documentVersion: 1, strategySectionsVersion: 1 });
     for (const bad of [
       { ...valid, images: [] },
       { ...valid, name: " " },
@@ -275,5 +275,67 @@ test("rich document image and log writes are atomic on failure", async () => {
     assert.equal(response.status, 500);
     assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM stock_strategy_inline_images").get().n, 0);
     assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM stock_strategy_logs").get().n, 0);
+  } finally { db.sqlite.close(); }
+});
+
+test("strategy modules persist independently with ordered text and inline images", async () => {
+  const db = createDb();
+  try {
+    const sections = {
+      selection: { blocks: [{ type: "text", text: "选股条件第一行" }, { type: "image", base64: png }, { type: "text", text: "选股条件第二行" }] },
+      buy: { blocks: [{ type: "text", text: "买入信号" }] },
+      sell: { blocks: [{ type: "image", base64: png }, { type: "text", text: "卖出机制" }] },
+    };
+    const res = await post(db, { ...valid, sections });
+    assert.equal(res.status, 201);
+    const { strategy } = await res.json();
+    assert.equal(strategy.content, valid.content);
+    assert.deepEqual(Object.keys(strategy.sections), ["selection", "buy", "sell"]);
+    assert.deepEqual(strategy.sections.selection.blocks.map(b => b.type), ["text", "image", "text"]);
+    assert.equal(strategy.sections.selection.blocks[2].text, "选股条件第二行");
+    assert.equal(strategy.sections.buy.content, "买入信号");
+    assert.equal(strategy.sections.sell.content, "卖出机制");
+    assert.notEqual(strategy.sections.selection.blocks[1].id, strategy.sections.sell.blocks[0].id);
+    const detail = await (await get(db, "/" + strategy.id)).json();
+    assert.equal(detail.strategySectionsVersion, 1);
+    assert.deepEqual(detail.strategy, strategy);
+    const picture = await get(db, "/" + strategy.id + "/inline-images/" + strategy.sections.sell.blocks[0].id);
+    assert.equal(picture.status, 200);
+    assert.equal(Buffer.from(await picture.arrayBuffer()).toString("base64"), png);
+    const listing = await (await get(db)).json();
+    assert.equal(listing.strategySectionsVersion, 1);
+    assert.equal(listing.strategies[0].sections, undefined);
+    assert.equal(JSON.stringify(listing).includes(png), false);
+    const old = (await (await post(db, valid)).json()).strategy;
+    assert.equal((await get(db, "/" + old.id + "/inline-images/" + strategy.sections.sell.blocks[0].id)).status, 404);
+    assert.deepEqual((await (await get(db, "/" + old.id)).json()).strategy, old);
+    assert.equal((await (await postLog(db, strategy.id, { kind: "note", content: "日志独立保存" })).json()).log.content, "日志独立保存");
+    assert.deepEqual((await (await get(db, "/" + strategy.id)).json()).strategy.sections, strategy.sections);
+  } finally { db.sqlite.close(); }
+});
+
+test("invalid sections and combined limits reject atomically while optional modules can be omitted", async () => {
+  const db = createDb();
+  try {
+    const image = { type: "image", base64: png };
+    const invalid = [
+      { ...valid, sections: null },
+      { ...valid, sections: [] },
+      { ...valid, sections: { unknown: { content: "无效模块" } } },
+      { ...valid, sections: { selection: "无效值" } },
+      { ...valid, sections: { sell: { blocks: [{ type: "html", text: "<b>无效</b>" }] } } },
+      { ...valid, sections: { buy: { blocks: [] } } },
+      { ...valid, content: "字".repeat(15000), sections: { buy: { content: "字".repeat(5001) } } },
+      { ...valid, blocks: Array.from({ length: 5 }, () => image), sections: { sell: { blocks: Array.from({ length: 4 }, () => image) } } },
+    ];
+    for (const body of invalid) assert.equal((await post(db, body)).status, 400);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM stock_strategies").get().n, 0);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM stock_strategy_sections").get().n, 0);
+    assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM stock_strategy_inline_images").get().n, 0);
+    const partial = await post(db, { ...valid, sections: { buy: { content: "只有买入信号" } } });
+    assert.equal(partial.status, 201);
+    const { strategy } = await partial.json();
+    assert.deepEqual(strategy.sections, { buy: { content: "只有买入信号" } });
+    assert.deepEqual((await (await get(db, "/" + strategy.id)).json()).strategy, strategy);
   } finally { db.sqlite.close(); }
 });
